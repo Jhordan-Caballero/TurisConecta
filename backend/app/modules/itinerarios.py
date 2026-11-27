@@ -1,219 +1,194 @@
-"""Generador de itinerarios: arma el plan día por día dentro del presupuesto.
+"""Generador de itinerarios: arma el plan por días dentro del presupuesto.
 
-Orden de decisión:
-1. Alojamiento para todo el viaje (si son 2 días o más), elegido con el
-   asignador equitativo entre los que caben en el presupuesto.
-2. Una actividad por día (guiado, gastronomía o artesanía). Se prefiere la que
-   coincide con los intereses del turista y que no se repite. Entre empatados
-   manda el asignador equitativo.
-3. En cada paso se verifica que el gasto acumulado, más el mínimo de lo que
-   falta por pagar, no supere el presupuesto. Así el plan nunca se pasa.
+1. Valida la petición (presupuesto, días, intereses, ritmo).
+2. Calcula el costo mínimo posible; si no alcanza, lanza PresupuestoInsuficiente
+   indicando cuánto falta.
+3. Reserva hospedaje (noches = días - 1), y luego por cada día asigna
+   almuerzo y actividades según intereses, eligiendo al poblador con menos carga
+   (asignador equitativo) y sin pasarse del presupuesto restante.
 """
 
-from dataclasses import dataclass
-from datetime import date, timedelta
+from dataclasses import dataclass, field
 
-from app.modules.asignador import clave_equidad, registrar_asignacion
-from app.modules.errores import PresupuestoInsuficiente, SinOferta
-from app.modules.reservas import calcular_precio, cupo_minimo
+from app.modules.asignador import elegir_poblador
+from app.modules.errores import DatosIncompletos, PresupuestoInsuficiente
 
-CATEGORIA_HOSPEDAJE = "Hospedaje"
-CATEGORIAS_ACTIVIDAD = ("Guiado", "Gastronomía", "Artesanía")
-
-# Qué categorías encajan con cada interés, si el servicio no tiene etiquetas.
-MAPA_INTERES_CATEGORIA = {
-    "Aventura": {"Guiado"},
-    "Cultura": {"Guiado", "Artesanía"},
-    "Comida": {"Gastronomía"},
-    "Naturaleza": {"Guiado"},
+INTERESES_VALIDOS = ("Aventura", "Cultura", "Comida", "Naturaleza")
+RITMOS = ("relajado", "equilibrado", "intenso")
+# Categorías de actividad que aporta cada interés.
+CATEGORIAS_POR_INTERES = {
+    "Aventura": ["Guiado", "Actividad"],
+    "Cultura": ["Guiado", "Artesanía"],
+    "Naturaleza": ["Actividad", "Guiado"],
+    "Comida": ["Artesanía"],
 }
+# Número de actividades por día según el ritmo.
+ACTIVIDADES_POR_DIA = {"relajado": 1, "equilibrado": 2, "intenso": 3}
 
 
 @dataclass
-class Solicitud:
+class Peticion:
     presupuesto: float
     dias: int
-    personas: int
     intereses: list[str]
+    personas: int = 1
+    ritmo: str = "equilibrado"
     localidad: str | None = None
-    fecha_inicio: date | None = None
+
+    def validar(self) -> None:
+        if self.presupuesto <= 0:
+            raise DatosIncompletos("El presupuesto debe ser mayor que cero.")
+        if not 1 <= self.dias <= 15:
+            raise DatosIncompletos("Los días deben estar entre 1 y 15.")
+        if not 1 <= self.personas <= 20:
+            raise DatosIncompletos("Las personas deben estar entre 1 y 20.")
+        if not self.intereses:
+            raise DatosIncompletos("Elige al menos un interés.")
+        malos = [i for i in self.intereses if i not in INTERESES_VALIDOS]
+        if malos:
+            raise DatosIncompletos(f"Intereses no válidos: {', '.join(malos)}.")
+        if self.ritmo not in RITMOS:
+            raise DatosIncompletos("El ritmo debe ser relajado, equilibrado o intenso.")
 
 
-def puntaje_interes(servicio: dict, intereses: list[str]) -> int:
-    """2 puntos si el servicio tiene la etiqueta del interés, 1 si su categoría encaja."""
-    etiquetas = set(servicio.get("intereses") or [])
-    puntos = 0
-    for interes in intereses:
-        if interes in etiquetas:
-            puntos += 2
-        elif servicio["categoria"] in MAPA_INTERES_CATEGORIA.get(interes, set()):
-            puntos += 1
-    return puntos
+@dataclass
+class ItemItinerario:
+    dia: int
+    momento: str  # Noche, Mañana, Tarde, Comida
+    categoria: str
+    servicio_id: int
+    titulo: str
+    localidad: str
+    poblador_id: int
+    costo: float
 
 
-def _costo(servicio: dict, personas: int, inicio: date, fin: date) -> float:
-    return calcular_precio(servicio["precio"], servicio["categoria"], personas, inicio, fin)[
-        "precio_final"
+@dataclass
+class Plan:
+    presupuesto: float
+    items: list[ItemItinerario] = field(default_factory=list)
+
+    @property
+    def total(self) -> float:
+        return round(sum(i.costo for i in self.items), 2)
+
+    @property
+    def sobrante(self) -> float:
+        return round(self.presupuesto - self.total, 2)
+
+    def por_poblador(self) -> dict[int, float]:
+        resumen: dict[int, float] = {}
+        for it in self.items:
+            resumen[it.poblador_id] = round(resumen.get(it.poblador_id, 0) + it.costo, 2)
+        return resumen
+
+
+def _filtrar(servicios, categorias, personas, localidad):
+    """Servicios activos de esas categorías con capacidad para el grupo."""
+    return [
+        s for s in servicios
+        if s.get("activo", True)
+        and s["categoria"] in categorias
+        and s["capacidad"] >= personas
+        and (not localidad or s["localidad"] == localidad)
     ]
 
 
-def _item(servicio: dict, personas: int, inicio: date, fin: date, puntaje: int = 0) -> dict:
-    precio = calcular_precio(servicio["precio"], servicio["categoria"], personas, inicio, fin)
-    return {
-        "servicio_id": servicio["id"],
-        "titulo": servicio["titulo"],
-        "categoria": servicio["categoria"],
-        "localidad": servicio["localidad"],
-        "poblador_id": servicio["poblador_id"],
-        "poblador_nombre": servicio.get("poblador_nombre"),
-        "precio_unitario": servicio["precio"],
-        "unidades": precio["unidades"],
-        "costo_total": precio["precio_final"],
-        "fecha_inicio": inicio.isoformat(),
-        "fecha_fin": fin.isoformat(),
-        "puntaje_interes": puntaje,
-    }
+def _costo(servicio: dict, personas: int, unidades: int) -> float:
+    return round(servicio["precio"] * unidades * personas, 2)
 
 
-def generar_itinerario(
-    sol: Solicitud,
-    servicios: list[dict],
-    *,
-    hoy: date,
-    carga: dict[str, int] | None = None,
-    ocupacion: dict[str, list[dict]] | None = None,
-) -> dict:
-    """Arma el plan del turista.
+def _minimo(peticion: Peticion, hosp, comidas, acts, noches: int) -> float:
+    """Costo mínimo del plan: el servicio más barato de cada rubro necesario."""
+    p, d = peticion.personas, peticion.dias
+    total = 0.0
+    if noches:
+        total += min(s["precio"] for s in hosp) * noches * p
+    total += min(s["precio"] for s in comidas) * d * p
+    total += min(s["precio"] for s in acts) * p  # al menos una actividad
+    return round(total, 2)
 
-    servicios: dicts con id, titulo, categoria, precio, capacidad, localidad,
-        poblador_id, poblador_nombre, intereses (list), reputacion (float).
-    carga: reservas actuales por poblador_id (para el balance de carga).
-    ocupacion: reservas confirmadas por servicio_id, con fecha_inicio, fecha_fin
-        y personas. Sirve para descartar servicios sin cupo en esas fechas.
-    hoy: fecha de referencia cuando el turista no indica fecha de inicio.
-    """
-    if sol.dias < 1:
-        raise ValueError("El número de días debe ser al menos 1.")
 
-    carga = dict(carga or {})
-    ultima: dict[str, int] = {}
-    secuencia = [0]
-    ocupacion = ocupacion or {}
-    usados: set[str] = set()
+def generar_itinerario(peticion: Peticion, servicios: list[dict],
+                       cargas: dict[int, int], ultima: dict[int, int]) -> Plan:
+    """Arma el plan. `cargas` y `ultima` son los datos del asignador equitativo;
+    se actualizan para reflejar las asignaciones del plan."""
+    peticion.validar()
+    p, d = peticion.personas, peticion.dias
+    noches = d - 1
 
-    base = sol.fecha_inicio or hoy
-    fechas = [base + timedelta(days=i) for i in range(sol.dias)]
-    fin_alojamiento = base + timedelta(days=sol.dias - 1)
+    hosp = _filtrar(servicios, ["Hospedaje"], p, peticion.localidad)
+    comidas = _filtrar(servicios, ["Gastronomía"], p, peticion.localidad)
+    cats = []
+    for interes in peticion.intereses:
+        for c in CATEGORIAS_POR_INTERES[interes]:
+            if c not in cats:
+                cats.append(c)
+    acts = _filtrar(servicios, cats, p, peticion.localidad)
 
-    def con_cupo(s: dict, inicio: date, fin: date) -> bool:
-        libres = cupo_minimo(s["capacidad"], ocupacion.get(s["id"], []), inicio, fin)
-        return libres >= sol.personas
+    if noches and not hosp:
+        raise PresupuestoInsuficiente("No hay hospedaje para esa localidad y tamaño de grupo.")
+    if not comidas:
+        raise PresupuestoInsuficiente("No hay restaurantes para esa localidad y tamaño de grupo.")
+    if not acts:
+        raise PresupuestoInsuficiente("No hay actividades para tus intereses en esa localidad.")
 
-    candidatos = [
-        s
-        for s in servicios
-        if s["capacidad"] >= sol.personas
-        and (not sol.localidad or s["localidad"] == sol.localidad)
-    ]
-    hospedajes = [s for s in candidatos if s["categoria"] == CATEGORIA_HOSPEDAJE]
-    actividades = [s for s in candidatos if s["categoria"] in CATEGORIAS_ACTIVIDAD]
-
-    # Actividades que se pueden hacer cada día y su costo mínimo.
-    pools = []
-    for d in fechas:
-        pool = [s for s in actividades if con_cupo(s, d, d + timedelta(days=1))]
-        if not pool:
-            raise SinOferta(
-                f"No hay actividades disponibles el {d.isoformat()} "
-                f"para {sol.personas} persona(s)."
-            )
-        pools.append(pool)
-    min_act = [
-        min(_costo(s, sol.personas, d, d + timedelta(days=1)) for s in pool)
-        for d, pool in zip(fechas, pools)
-    ]
-
-    def asignar(s: dict) -> None:
-        secuencia[0] += 1
-        registrar_asignacion(s["poblador_id"], carga, ultima, secuencia[0])
-
-    gasto = 0.0
-    alojamiento = None
-
-    # 1) Alojamiento para todo el viaje.
-    if sol.dias > 1:
-        pool_h = [h for h in hospedajes if con_cupo(h, base, fin_alojamiento)]
-        if not pool_h:
-            raise SinOferta(
-                f"No hay alojamiento disponible del {base.isoformat()} "
-                f"al {fin_alojamiento.isoformat()} para {sol.personas} persona(s)."
-            )
-        minimo_total = min(_costo(h, sol.personas, base, fin_alojamiento) for h in pool_h) + sum(min_act)
-        if minimo_total > sol.presupuesto:
-            raise PresupuestoInsuficiente(minimo_total)
-
-        orden_h = sorted(
-            pool_h,
-            key=lambda h: clave_equidad(h["poblador_id"], carga, ultima) + (-h.get("reputacion", 0),),
+    minimo = _minimo(peticion, hosp, comidas, acts, noches)
+    if minimo > peticion.presupuesto:
+        raise PresupuestoInsuficiente(
+            f"Con S/{peticion.presupuesto:.0f} no alcanza. El mínimo para este plan es S/{minimo:.2f}."
         )
-        elegido = None
-        for h in orden_h:
-            costo = _costo(h, sol.personas, base, fin_alojamiento)
-            if gasto + costo + sum(min_act) <= sol.presupuesto:
-                elegido = h
+
+    plan = Plan(presupuesto=peticion.presupuesto)
+    restante = peticion.presupuesto
+
+    usados: set[int] = set()
+
+    def registrar(s, dia, momento, unidades):
+        nonlocal restante
+        usados.add(s["id"])
+        c = _costo(s, p, unidades)
+        restante -= c
+        plan.items.append(ItemItinerario(
+            dia, momento, s["categoria"], s["id"], s["titulo"], s["localidad"],
+            s["poblador_id"], c))
+        cargas[s["poblador_id"]] = cargas.get(s["poblador_id"], 0) + 1
+        ultima[s["poblador_id"]] = max(ultima.values(), default=0) + 1
+
+    # 1) Hospedaje: una noche por cada día menos uno, con el poblador menos cargado.
+    if noches:
+        reserva_resto = _minimo(peticion, hosp, comidas, acts, 0)  # comidas + actividad
+        dentro = [s for s in hosp if _costo(s, p, noches) <= restante - reserva_resto]
+        if not dentro:
+            raise PresupuestoInsuficiente("El hospedaje disponible deja sin presupuesto para comer y pasear.")
+        elegido = elegir_poblador(dentro, cargas, ultima)
+        registrar(elegido, 1, "Noche", noches)
+
+    # 2) Cada día: reparte lo que queda en partes iguales entre los días restantes.
+    # Antes de gastar, se reserva el mínimo de almuerzo de cada día que falta.
+    comida_min = min(s["precio"] for s in comidas) * p
+    for dia in range(1, d + 1):
+        dias_rest = d - dia + 1
+        cuota = max(restante - comida_min * dias_rest, 0) / dias_rest
+        gastado = 0.0
+        for k in range(ACTIVIDADES_POR_DIA[peticion.ritmo]):
+            momento = "Mañana" if k == 0 else "Tarde"
+            libre = restante - comida_min * dias_rest
+            tope = min(cuota - gastado, libre)
+            pool = [s for s in acts if s["id"] not in usados] or acts
+            opciones = [s for s in pool if _costo(s, p, 1) <= tope]
+            if not opciones:
                 break
-        if elegido is None:
-            raise PresupuestoInsuficiente(minimo_total)
+            preferidas = [s for s in opciones
+                          if s["categoria"] == CATEGORIAS_POR_INTERES[peticion.intereses[0]][0]]
+            elegido = elegir_poblador(preferidas or opciones, cargas, ultima)
+            gastado += _costo(elegido, p, 1)
+            registrar(elegido, dia, momento, 1)
 
-        gasto += _costo(elegido, sol.personas, base, fin_alojamiento)
-        asignar(elegido)
-        alojamiento = _item(elegido, sol.personas, base, fin_alojamiento)
+        tope = restante - comida_min * (dias_rest - 1)
+        pool = [s for s in comidas if s["id"] not in usados] or comidas
+        opciones = [s for s in pool if _costo(s, p, 1) <= tope]
+        if opciones:
+            registrar(elegir_poblador(opciones, cargas, ultima), dia, "Comida", 1)
 
-    # 2) Una actividad por día.
-    dias_out = []
-    for i, d in enumerate(fechas):
-        fin_d = d + timedelta(days=1)
-        restante_min = sum(min_act[i + 1:])
-
-        orden = sorted(
-            pools[i],
-            key=lambda s: (
-                s["id"] in usados,
-                -puntaje_interes(s, sol.intereses),
-                *clave_equidad(s["poblador_id"], carga, ultima),
-            ),
-        )
-        elegido = None
-        for s in orden:
-            if gasto + _costo(s, sol.personas, d, fin_d) + restante_min <= sol.presupuesto:
-                elegido = s
-                break
-        if elegido is None:  # no debería ocurrir: el mínimo ya se verificó
-            raise PresupuestoInsuficiente(gasto + sum(min_act[i:]))
-
-        gasto += _costo(elegido, sol.personas, d, fin_d)
-        asignar(elegido)
-        usados.add(elegido["id"])
-        dias_out.append(
-            {
-                "dia": i + 1,
-                "fecha": d.isoformat(),
-                "actividad": _item(
-                    elegido, sol.personas, d, fin_d, puntaje_interes(elegido, sol.intereses)
-                ),
-            }
-        )
-
-    total = round(gasto, 2)
-    proveedores = {alojamiento["poblador_id"]} if alojamiento else set()
-    proveedores |= {d["actividad"]["poblador_id"] for d in dias_out}
-
-    return {
-        "fecha_inicio": base.isoformat(),
-        "presupuesto": round(sol.presupuesto, 2),
-        "total": total,
-        "restante": round(sol.presupuesto - total, 2),
-        "alojamiento": alojamiento,
-        "dias": dias_out,
-        "pobladores_beneficiados": len(proveedores),
-    }
+    return plan

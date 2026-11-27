@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 700" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Amanecer sobre el valle del Colca">
+  <defs>
+    <linearGradient id="cielo" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5a3a78"/><stop offset=".35" stop-color="#c0527a"/><stop offset=".7" stop-color="#f4a77a"/><stop offset="1" stop-color="#fde0b8"/></linearGradient>
+  </defs>
+  <rect width="1600" height="700" fill="url(#cielo)"/>
+  <circle cx="1180" cy="330" r="120" fill="#fff0c4" opacity=".95"/>
+  <circle cx="1180" cy="330" r="190" fill="#fff0c4" opacity=".2"/>
+  <path d="M0 420 L180 330 L320 400 L520 290 L720 410 L900 340 L1100 420 L1300 330 L1600 430 V700 H0Z" fill="#8d4a78" opacity=".6"/>
+  <path d="M260 560 L640 190 L1020 560Z" fill="#6c3262"/>
+  <path d="M640 190 L584 252 L618 242 L642 272 L668 240 L700 256Z" fill="#fff6ee"/>
+  <path d="M900 580 L1180 330 L1460 580Z" fill="#7d3a64" opacity=".85"/>
+  <path d="M0 520 Q300 440 600 520 T1200 500 T1600 520 V700 H0Z" fill="#a4503f"/>
+  <path d="M0 570 Q320 500 640 570 T1280 550 T1600 570 V700 H0Z" fill="#7a3a2c"/>
+  <g stroke="#e0a07a" stroke-width="3" fill="none" opacity=".5">
+    <path d="M0 596 Q320 540 640 596 T1280 580 T1600 596"/><path d="M0 616 Q320 560 640 616 T1280 600 T1600 616"/><path d="M0 636 Q320 580 640 636 T1280 620 T1600 636"/>
+  </g>
+  <path d="M0 650 Q400 600 800 650 T1600 640 V700 H0Z" fill="#2f5a41"/>
+  <g fill="#1d1a2b"><g transform="translate(420 180) scale(.9)"><path d="M0 0 C-30 -18 -78 -14 -104 14 C-76 4 -40 8 -14 16Z"/><path d="M0 0 C30 -18 78 -14 104 14 C76 4 40 8 14 16Z"/><circle cx="0" cy="4" r="7"/></g>
+  <g transform="translate(560 120) scale(.5)"><path d="M0 0 C-30 -18 -78 -14 -104 14 C-76 4 -40 8 -14 16Z"/><path d="M0 0 C30 -18 78 -14 104 14 C76 4 40 8 14 16Z"/><circle cx="0" cy="4" r="7"/></g></g>
+</svg>

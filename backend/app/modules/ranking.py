@@ -1,50 +1,60 @@
-"""Ranking de reputación ponderada de los pobladores.
+"""Ranking de reputación de pobladores.
 
-Puntuación de 0 a 100 = valoraciones + cantidad de reseñas + antigüedad.
-Los pesos y constantes están aquí para ajustarlos sin tocar el resto del código.
+Puntaje = promedio ponderado de tres factores, cada uno normalizado a 0..1:
+- Calidad: promedio de estrellas (1..5) ajustado con una media bayesiana, para
+  que un poblador con 1 reseña de 5 estrellas no quede arriba de uno con 40 reseñas de 4.8.
+- Volumen: reseñas recibidas, con tope en 30.
+- Antigüedad: días desde el registro, con tope en 365.
 """
 
-from datetime import date
+from dataclasses import dataclass
 
-PESO_VALORACION = 0.60
-PESO_CANTIDAD = 0.25
+PESO_CALIDAD = 0.6
+PESO_VOLUMEN = 0.25
 PESO_ANTIGUEDAD = 0.15
-# Reseñas necesarias para llegar a la mitad del peso de cantidad.
-K_CANTIDAD = 5
-# A partir de este número de años, la antigüedad ya no suma más.
-ANIOS_MAX = 5
+MEDIA_PRIOR = 3.5  # media previa de la plataforma
+PESO_PRIOR = 5  # reseñas "ficticias" que empujan hacia la media previa
 
 
-def puntuar(puntajes: list[int], antiguedad_dias: int) -> float:
-    n = len(puntajes)
-    promedio = sum(puntajes) / n if n else 0.0
-    valoracion = promedio / 5                     # 0..1
-    cantidad = n / (n + K_CANTIDAD)               # 0..1, satura al crecer
-    anios = min(max(antiguedad_dias, 0) / 365.25, ANIOS_MAX) / ANIOS_MAX  # 0..1
-    score = (
-        PESO_VALORACION * valoracion
-        + PESO_CANTIDAD * cantidad
-        + PESO_ANTIGUEDAD * anios
-    )
-    return round(score * 100, 2)
+@dataclass
+class Puntaje:
+    poblador_id: int
+    nombre: str
+    promedio_bayes: float
+    resenas: int
+    dias_antiguedad: int
+    puntaje: float
 
 
-def ranking(pobladores: list[dict], hoy: date) -> list[dict]:
-    """Ordena de mayor a menor reputación.
+def promedio_bayesiano(suma: float, cantidad: int) -> float:
+    return (suma + MEDIA_PRIOR * PESO_PRIOR) / (cantidad + PESO_PRIOR)
 
-    Cada dict de entrada: id, nombre, puntajes (list[int]), creado_en (date).
-    """
-    filas = []
+
+def puntaje_poblador(suma: float, cantidad: int, dias_antiguedad: int) -> float:
+    calidad = (promedio_bayesiano(suma, cantidad) - 1) / 4  # 1..5 -> 0..1
+    volumen = min(cantidad, 30) / 30
+    antiguedad = min(max(dias_antiguedad, 0), 365) / 365
+    total = PESO_CALIDAD * calidad + PESO_VOLUMEN * volumen + PESO_ANTIGUEDAD * antiguedad
+    return round(total * 100, 1)
+
+
+def ranking(pobladores: list[dict], valoraciones: list[dict]) -> list[Puntaje]:
+    """`pobladores`: dicts con id, nombre y dias_antiguedad (días desde el alta).
+    `valoraciones`: dicts con poblador_id y puntaje (1..5)."""
+    acum: dict[int, list[float]] = {}
+    for v in valoraciones:
+        acum.setdefault(v["poblador_id"], []).append(float(v["puntaje"]))
+    res = []
     for p in pobladores:
-        puntajes = p.get("puntajes", [])
-        filas.append(
-            {
-                "poblador_id": p["id"],
-                "nombre": p.get("nombre"),
-                "reputacion": puntuar(puntajes, (hoy - p["creado_en"]).days),
-                "promedio": round(sum(puntajes) / len(puntajes), 2) if puntajes else None,
-                "n_resenas": len(puntajes),
-            }
-        )
-    # Desempate estable por id para que el orden sea reproducible.
-    return sorted(filas, key=lambda f: (-f["reputacion"], f["poblador_id"]))
+        notas = acum.get(p["id"], [])
+        suma, n = sum(notas), len(notas)
+        dias = max(p["dias_antiguedad"], 0)
+        res.append(Puntaje(
+            poblador_id=p["id"],
+            nombre=p["nombre"],
+            promedio_bayes=round(promedio_bayesiano(suma, n), 2),
+            resenas=n,
+            dias_antiguedad=dias,
+            puntaje=puntaje_poblador(suma, n, dias),
+        ))
+    return sorted(res, key=lambda r: (-r.puntaje, r.poblador_id))

@@ -1,95 +1,76 @@
-"""Motor de reservas: fechas, capacidad, cruces de fechas y precio final.
+"""Motor de reservas: valida datos, capacidad y cruces de fechas."""
 
-Convenciones:
-- fecha_inicio es el día de llegada; fecha_fin es el día de salida, sin incluir.
-  Un hospedaje con inicio=10 y fin=12 ocupa las noches del 10 y del 11.
-- Guiados, gastronomía y artesanías ocupan un solo día: fin = inicio + 1.
-- El precio del servicio es por persona (por noche en hospedaje).
-- En temporada alta el precio de cada día se multiplica por FACTOR_ALTA.
-"""
+from dataclasses import dataclass
+from datetime import date
 
-from datetime import date, timedelta
+from app.modules.errores import DatosIncompletos, FechasCruzadas, SinCapacidad
+from app.modules.precios import calcular_precio
 
-from app.modules.errores import ConflictoReserva, ReservaInvalida
-
-CATEGORIA_HOSPEDAJE = "Hospedaje"
-# Enero, y junio a agosto (temporada seca y vacaciones), y diciembre.
-MESES_ALTA = frozenset({1, 6, 7, 8, 12})
-FACTOR_ALTA = 1.25
-FACTOR_BAJA = 1.0
+ESTADOS = ("pendiente", "confirmada", "cancelada", "completada")
 
 
-def factor_temporada(dia: date) -> float:
-    return FACTOR_ALTA if dia.month in MESES_ALTA else FACTOR_BAJA
+@dataclass
+class Reserva:
+    id: int | None
+    servicio_id: int
+    turista_id: int
+    poblador_id: int
+    inicio: date
+    fin: date
+    personas: int
+    precio_total: float
+    estado: str = "pendiente"
 
 
-def dias_ocupados(inicio: date, fin: date) -> list[date]:
-    """Días que ocupa una reserva: desde inicio hasta fin (sin incluir)."""
-    return [inicio + timedelta(days=i) for i in range((fin - inicio).days)]
+def hay_cruce(inicio: date, fin: date, otro_inicio: date, otro_fin: date) -> bool:
+    """Dos intervalos [inicio, fin) se cruzan si se solapan al menos un día."""
+    return inicio < otro_fin and otro_inicio < fin
 
 
-def se_solapan(a_ini: date, a_fin: date, b_ini: date, b_fin: date) -> bool:
-    return a_ini < b_fin and b_ini < a_fin
+def personas_ocupadas(reservas_activas: list[Reserva], inicio: date, fin: date) -> int:
+    """Máximo de personas comprometidas en un mismo día dentro del intervalo."""
+    if not reservas_activas:
+        return 0
+    maximo = 0
+    dia = inicio
+    from datetime import timedelta
 
-
-def validar_fechas(categoria: str, inicio: date, fin: date, hoy: date) -> None:
-    if fin <= inicio:
-        raise ReservaInvalida("La fecha de salida debe ser posterior a la de llegada.")
-    if inicio < hoy:
-        raise ReservaInvalida("No se puede reservar en fechas pasadas.")
-    if categoria != CATEGORIA_HOSPEDAJE and (fin - inicio).days != 1:
-        raise ReservaInvalida(
-            "Este servicio se reserva por un solo día: "
-            "la salida debe ser el día siguiente a la llegada."
+    while dia < fin:
+        total = sum(
+            r.personas for r in reservas_activas if r.inicio <= dia < r.fin
         )
+        maximo = max(maximo, total)
+        dia += timedelta(days=1)
+    return maximo
 
 
-def calcular_precio(
-    precio_unitario: float, categoria: str, personas: int, inicio: date, fin: date
+def validar_y_cotizar(
+    servicio: dict,
+    inicio: date,
+    fin: date,
+    personas: int,
+    reservas_servicio: list[Reserva],
+    turista_reservas: list[Reserva],
 ) -> dict:
-    """Precio final de una reserva, con recargo por temporada día a día."""
-    dias = dias_ocupados(inicio, fin)
-    base = precio_unitario * personas * len(dias)
-    final = precio_unitario * personas * sum(factor_temporada(d) for d in dias)
-    return {
-        "unidades": len(dias),
-        "precio_base": round(base, 2),
-        "precio_final": round(final, 2),
-    }
+    """Valida una reserva nueva y devuelve el precio. No guarda nada.
 
-
-def cupo_minimo(
-    capacidad: int, reservas: list[dict], inicio: date, fin: date
-) -> int:
-    """Lugares libres en el día más lleno del rango [inicio, fin).
-
-    `reservas` son las confirmadas del servicio, con fecha_inicio, fecha_fin
-    (ambas date) y personas.
+    Reglas:
+    - Datos completos y fechas coherentes.
+    - El turista no puede tener otra reserva activa que se cruce con sus fechas.
+    - El servicio debe tener capacidad libre cada día del intervalo.
     """
-    libres = []
-    for dia in dias_ocupados(inicio, fin):
-        ocupados = sum(
-            r["personas"] for r in reservas if r["fecha_inicio"] <= dia < r["fecha_fin"]
-        )
-        libres.append(capacidad - ocupados)
-    return min(libres)
-
-
-def verificar_capacidad(
-    capacidad: int, reservas: list[dict], inicio: date, fin: date, personas: int
-) -> None:
-    libres = cupo_minimo(capacidad, reservas, inicio, fin)
-    if libres < personas:
-        raise ConflictoReserva(
-            f"Sin cupo: solo quedan {max(libres, 0)} lugar(es) en alguno de esos días."
-        )
-
-
-def verificar_sin_cruce_turista(
-    reservas_turista: list[dict], inicio: date, fin: date
-) -> None:
-    for r in reservas_turista:
-        if se_solapan(inicio, fin, r["fecha_inicio"], r["fecha_fin"]):
-            raise ConflictoReserva(
-                "Ya tienes una reserva confirmada que se cruza con esas fechas."
-            )
+    if not servicio or not servicio.get("activo", True):
+        raise DatosIncompletos("El servicio no existe o está pausado.")
+    if inicio < date.today():
+        raise DatosIncompletos("No se puede reservar en una fecha pasada.")
+    activas = [r for r in reservas_servicio if r.estado in ("pendiente", "confirmada")]
+    tur_activas = [r for r in turista_reservas if r.estado in ("pendiente", "confirmada")]
+    for r in tur_activas:
+        if hay_cruce(inicio, fin, r.inicio, r.fin):
+            raise FechasCruzadas("Ya tienes una reserva que se cruza con esas fechas.")
+    ocupadas = personas_ocupadas(activas, inicio, fin)
+    if ocupadas + personas > servicio["capacidad"]:
+        libres = max(servicio["capacidad"] - ocupadas, 0)
+        raise SinCapacidad(f"Solo quedan {libres} lugares en esas fechas.")
+    precio = calcular_precio(servicio["precio"], servicio["categoria"], inicio, fin, personas)
+    return precio

@@ -1,92 +1,39 @@
-"""Indicador de impacto: cuánto queda en la comunidad frente a una agencia.
+"""Indicador de impacto: cuánto del ingreso queda en la comunidad frente a una agencia."""
 
-Las comisiones son supuestos de negocio y se configuran en .env:
-- COMISION_PLATAFORMA: lo que se queda TurisConecta (venta directa).
-- COMISION_AGENCIA: lo que se quedaría una agencia por el mismo servicio.
-"""
-
-# Solo cuentan las reservas que siguen vigentes.
-ESTADOS_CONTABLES = ["confirmada"]
+from app import config
 
 
-def desglose(total_bruto: float, comision_plataforma: float, comision_agencia: float) -> dict:
-    comunidad = total_bruto * (1 - comision_plataforma)
-    agencia = total_bruto * (1 - comision_agencia)
+def desglose(total_pagado: float, comision: float | None = None) -> dict:
+    """Divide un pago entre lo que se queda en la comunidad y la comisión que cobraría una agencia.
+
+    La comunidad recibe el total menos lo que cobraría una agencia; por eso el
+    mismo pago muestra cuánto se ahorra el poblador frente a una agencia."""
+    tasa = config.COMISION_AGENCIA if comision is None else comision
+    en_agencia = round(total_pagado * tasa, 2)
+    en_comunidad = round(total_pagado - en_agencia, 2)
     return {
-        "ingreso_bruto": round(total_bruto, 2),
-        "ingreso_comunidad": round(comunidad, 2),
-        "ingreso_si_agencia": round(agencia, 2),
-        "diferencia_a_favor_comunidad": round(comunidad - agencia, 2),
-        "porcentaje_comunidad": round((1 - comision_plataforma) * 100, 2),
+        "total": round(total_pagado, 2),
+        "comunidad": en_comunidad,
+        "agencia": en_agencia,
+        "porcentaje_comunidad": round(100 * (1 - tasa), 1),
     }
 
 
-def _match(localidad: str | None, poblador_id: str | None) -> dict:
-    filtro: dict = {"estado": {"$in": ESTADOS_CONTABLES}}
-    if localidad:
-        filtro["localidad"] = localidad
-    if poblador_id:
-        filtro["poblador_id"] = poblador_id
-    return {"$match": filtro}
+def resumen_localidad(reservas_pagadas: list[dict], comision: float | None = None) -> dict:
+    """Agrupa por localidad y devuelve totales e índice de impacto.
 
-
-def pipeline_total(localidad: str | None = None, poblador_id: str | None = None) -> list[dict]:
-    return [
-        _match(localidad, poblador_id),
-        {
-            "$group": {
-                "_id": None,
-                "reservas": {"$sum": 1},
-                "ingreso_bruto": {"$sum": "$precio_final"},
-            }
-        },
-        {"$project": {"_id": 0, "reservas": 1, "ingreso_bruto": {"$round": ["$ingreso_bruto", 2]}}},
-    ]
-
-
-def pipeline_por_localidad(localidad: str | None = None, poblador_id: str | None = None) -> list[dict]:
-    return [
-        _match(localidad, poblador_id),
-        {
-            "$group": {
-                "_id": "$localidad",
-                "reservas": {"$sum": 1},
-                "ingreso_bruto": {"$sum": "$precio_final"},
-            }
-        },
-        {
-            "$project": {
-                "_id": 0,
-                "localidad": "$_id",
-                "reservas": 1,
-                "ingreso_bruto": {"$round": ["$ingreso_bruto", 2]},
-            }
-        },
-        {"$sort": {"ingreso_bruto": -1}},
-    ]
-
-
-def pipeline_por_poblador(localidad: str | None = None, poblador_id: str | None = None) -> list[dict]:
-    return [
-        _match(localidad, poblador_id),
-        {
-            "$group": {
-                "_id": "$poblador_id",
-                "poblador_nombre": {"$first": "$poblador_nombre"},
-                "localidad": {"$first": "$localidad"},
-                "reservas": {"$sum": 1},
-                "ingreso_bruto": {"$sum": "$precio_final"},
-            }
-        },
-        {
-            "$project": {
-                "_id": 0,
-                "poblador_id": {"$toString": "$_id"},
-                "poblador_nombre": 1,
-                "localidad": 1,
-                "reservas": 1,
-                "ingreso_bruto": {"$round": ["$ingreso_bruto", 2]},
-            }
-        },
-        {"$sort": {"ingreso_bruto": -1}},
-    ]
+    `reservas_pagadas`: dicts con localidad y total (solo reservas confirmadas o completadas)."""
+    por_loc: dict[str, float] = {}
+    for r in reservas_pagadas:
+        por_loc[r["localidad"]] = por_loc.get(r["localidad"], 0) + r["total"]
+    filas = []
+    for loc, total in sorted(por_loc.items(), key=lambda kv: -kv[1]):
+        d = desglose(total, comision)
+        filas.append({"localidad": loc, **d})
+    total_general = round(sum(por_loc.values()), 2)
+    return {
+        "filas": filas,
+        "total": total_general,
+        "comunidad": round(sum(f["comunidad"] for f in filas), 2),
+        "agencia": round(sum(f["agencia"] for f in filas), 2),
+    }

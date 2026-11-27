@@ -1,50 +1,60 @@
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { AuthProvider } from './context/AuthContext';
-
-import Inicio from './pages/Inicio';
-import Login from './pages/Login';
-import Registro from './pages/Registro';
-
-// Poblador
-import Dashboard from './pages/poblador/Dashboard';
-import MisServicios from './pages/poblador/MisServicios';
-import MisValoraciones from './pages/poblador/MisValoraciones';
-import ImpactoComunidad from './pages/poblador/ImpactoComunidad';
-import MisReservas from './pages/poblador/MisReservas';
-
-// Turista
-import HomeTurista from './pages/turista/HomeTurista';
-import PlanificarViaje from './pages/turista/PlanificarViaje';
-import MiItinerario from './pages/turista/MiItinerario';
-import ConfirmacionReserva from './pages/turista/ConfirmacionReserva';
-import ValorarExperiencia from './pages/turista/ValorarExperiencia';
+// Rutas de la aplicación. Las áreas privadas exigen sesión y rol.
+import { Route, Routes } from 'react-router-dom';
+import Layout from './components/Layout.jsx';
+import RutaProtegida from './components/RutaProtegida.jsx';
+import Inicio from './pages/Inicio.jsx';
+import Servicios from './pages/Servicios.jsx';
+import ServicioDetalle from './pages/ServicioDetalle.jsx';
+import Localidades from './pages/Localidades.jsx';
+import Localidad from './pages/Localidad.jsx';
+import Blog from './pages/Blog.jsx';
+import BlogEntrada from './pages/BlogEntrada.jsx';
+import Impacto from './pages/Impacto.jsx';
+import Ranking from './pages/Ranking.jsx';
+import Contacto from './pages/Contacto.jsx';
+import Ingresar from './pages/Ingresar.jsx';
+import Registro from './pages/Registro.jsx';
+import Planificar from './pages/turista/Planificar.jsx';
+import Itinerarios from './pages/turista/Itinerarios.jsx';
+import Itinerario from './pages/turista/Itinerario.jsx';
+import MisReservas from './pages/turista/MisReservas.jsx';
+import Valorar from './pages/turista/Valorar.jsx';
+import PanelPoblador from './pages/poblador/PanelPoblador.jsx';
+import MisServicios from './pages/poblador/MisServicios.jsx';
+import ReservasRecibidas from './pages/poblador/ReservasRecibidas.jsx';
+import Ingresos from './pages/poblador/Ingresos.jsx';
+import NoEncontrado from './pages/NoEncontrado.jsx';
 
 export default function App() {
   return (
-    <AuthProvider>
-      <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<Inicio />} />
-          <Route path="/login" element={<Login />} />
-          <Route path="/registro" element={<Registro />} />
+    <Routes>
+      <Route element={<Layout />}>
+        <Route index element={<Inicio />} />
+        <Route path="servicios" element={<Servicios />} />
+        <Route path="servicios/:id" element={<ServicioDetalle />} />
+        <Route path="localidades" element={<Localidades />} />
+        <Route path="localidades/:nombre" element={<Localidad />} />
+        <Route path="blog" element={<Blog />} />
+        <Route path="blog/:slug" element={<BlogEntrada />} />
+        <Route path="impacto" element={<Impacto />} />
+        <Route path="pobladores" element={<Ranking />} />
+        <Route path="contacto" element={<Contacto />} />
+        <Route path="ingresar" element={<Ingresar />} />
+        <Route path="registro" element={<Registro />} />
 
-          {/* Poblador */}
-          <Route path="/poblador/dashboard" element={<Dashboard />} />
-          <Route path="/poblador/servicios" element={<MisServicios />} />
-          <Route path="/poblador/valoraciones" element={<MisValoraciones />} />
-          <Route path="/poblador/impacto" element={<ImpactoComunidad />} />
-          <Route path="/poblador/reservas" element={<MisReservas />} />
+        <Route path="turista/planificar" element={<RutaProtegida rol="turista"><Planificar /></RutaProtegida>} />
+        <Route path="turista/itinerarios" element={<RutaProtegida rol="turista"><Itinerarios /></RutaProtegida>} />
+        <Route path="turista/itinerarios/:id" element={<RutaProtegida rol="turista"><Itinerario /></RutaProtegida>} />
+        <Route path="turista/reservas" element={<RutaProtegida rol="turista"><MisReservas /></RutaProtegida>} />
+        <Route path="turista/reservas/:id/valorar" element={<RutaProtegida rol="turista"><Valorar /></RutaProtegida>} />
 
-          {/* Turista */}
-          <Route path="/turista/home" element={<HomeTurista />} />
-          <Route path="/turista/planificar" element={<PlanificarViaje />} />
-          <Route path="/turista/itinerario" element={<MiItinerario />} />
-          <Route path="/turista/confirmacion" element={<ConfirmacionReserva />} />
-          <Route path="/turista/valorar" element={<ValorarExperiencia />} />
+        <Route path="poblador" element={<RutaProtegida rol="poblador"><PanelPoblador /></RutaProtegida>} />
+        <Route path="poblador/servicios" element={<RutaProtegida rol="poblador"><MisServicios /></RutaProtegida>} />
+        <Route path="poblador/reservas" element={<RutaProtegida rol="poblador"><ReservasRecibidas /></RutaProtegida>} />
+        <Route path="poblador/ingresos" element={<RutaProtegida rol="poblador"><Ingresos /></RutaProtegida>} />
 
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </BrowserRouter>
-    </AuthProvider>
+        <Route path="*" element={<NoEncontrado />} />
+      </Route>
+    </Routes>
   );
 }

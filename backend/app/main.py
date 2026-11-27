@@ -1,55 +1,71 @@
-import logging
+"""Punto de entrada de la API: FastAPI + MongoDB.
+
+Ejecutar en local:  uvicorn app.main:app --reload --port 8000
+Documentación interactiva (Swagger): http://localhost:8000/docs
+"""
+
 import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from pymongo.errors import PyMongoError
 
-from app.config import get_settings
-from app.database import crear_indices, get_db
-from app.routers import auth, impacto, itinerario, reservas, servicios, valoraciones
+from app import config
+from app.almacen import MemoriaAlmacen, MongoAlmacen
+from app.routers import poblador, publico, turista
+from app.routers import auth as rutas_auth
+from app.seed import cargar_demo
+from app.services.plataforma import Plataforma
 
-log = logging.getLogger("turisconecta")
+DESCRIPCION = """
+API del turismo comunitario en Arequipa. Conecta turistas con pobladores,
+arma itinerarios según presupuesto y reparte las reservas de forma equitativa.
+"""
 
 
-@asynccontextmanager
-async def lifespan(_app: FastAPI):
-    # Con Docker Compose, la API puede arrancar antes que MongoDB: reintentamos.
-    for intento in range(1, 11):
+def _conectar_mongo():
+    from pymongo import MongoClient
+
+    cliente = MongoClient(config.MONGO_URL, serverSelectionTimeoutMS=3000)
+    for intento in range(15):  # Mongo puede tardar unos segundos en levantar en Docker
         try:
-            crear_indices(get_db())
+            cliente.admin.command("ping")
             break
-        except PyMongoError as e:
-            log.warning("MongoDB no responde (intento %d/10): %s", intento, e)
+        except Exception:
+            if intento == 14:
+                raise
             time.sleep(2)
-    else:
-        raise RuntimeError("No se pudo conectar a MongoDB")
-    yield
+    almacen = MongoAlmacen(cliente[config.MONGO_DB])
+    almacen.preparar_indices()
+    return almacen
 
 
-app = FastAPI(
-    title="TurisConecta API",
-    version="1.0.0",
-    description="Conecta turistas con pobladores y artesanos de Arequipa.",
-    lifespan=lifespan,
-)
+def crear_app(almacen=None) -> FastAPI:
+    """`almacen`: MemoriaAlmacen para pruebas; si es None se usa MongoDB."""
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=list(get_settings().cors_origins),
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+    @asynccontextmanager
+    async def ciclo_de_vida(app: FastAPI):
+        if app.state.almacen is None:
+            app.state.almacen = _conectar_mongo()
+        app.state.plataforma = Plataforma(app.state.almacen)
+        cargar_demo(app.state.plataforma)
+        yield
 
-app.include_router(auth.router)
-app.include_router(servicios.router)
-app.include_router(itinerario.router)
-app.include_router(reservas.router)
-app.include_router(valoraciones.router)
-app.include_router(impacto.router)
+    app = FastAPI(title="TurisConecta API", version="3.0.0", description=DESCRIPCION,
+                  lifespan=ciclo_de_vida)
+    app.state.almacen = almacen
+    app.add_middleware(CORSMiddleware, allow_origins=config.CORS_ORIGINS,
+                       allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+    app.include_router(rutas_auth.router, prefix="/api/auth", tags=["Cuentas"])
+    app.include_router(publico.router, prefix="/api", tags=["Público"])
+    app.include_router(turista.router, prefix="/api", tags=["Turista"])
+    app.include_router(poblador.router, prefix="/api/poblador", tags=["Poblador"])
+
+    @app.get("/api/salud", tags=["Sistema"])
+    def salud():
+        return {"estado": "ok"}
+
+    return app
 
 
-@app.get("/health", tags=["sistema"])
-def health():
-    return {"estado": "ok"}
+app = crear_app()

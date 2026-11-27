@@ -1,70 +1,44 @@
-from fastapi import APIRouter, Depends, HTTPException
-from pymongo.errors import DuplicateKeyError
+"""Cuentas: registro, inicio de sesión y perfil."""
 
-from app.database import ahora, get_db
-from app.models.usuario import LoginIn, RegistroIn, TokenOut
-from app.security import crear_token, hash_password, usuario_actual, verificar_password
+from fastapi import APIRouter, Depends, HTTPException, status
 
-router = APIRouter(prefix="/auth", tags=["auth"])
+from app.deps import get_plataforma
+from app.modules.errores import DatosIncompletos
+from app.schemas import LoginIn, PerfilIn, RegistroIn
+from app.seguridad import crear_token, hash_clave, normalizar_email, usuario_actual, verificar_clave
+from app.services.plataforma import Plataforma
+
+router = APIRouter()
 
 
-@router.post("/registro", response_model=TokenOut, status_code=201)
-def registro(body: RegistroIn):
-    if body.rol == "poblador" and not body.localidad:
-        raise HTTPException(422, "Los pobladores deben indicar su localidad")
+def _error(exc: Exception) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
-    db = get_db()
-    email = body.email.lower()
-    nombre = body.nombre.strip()
-    momento = ahora()
+
+@router.post("/registro", status_code=201, summary="Crear cuenta de turista o poblador")
+def registro(datos: RegistroIn, p: Plataforma = Depends(get_plataforma)):
     try:
-        res = db.usuarios.insert_one(
-            {
-                "nombre": nombre,
-                "email": email,
-                "password_hash": hash_password(body.password),
-                "rol": body.rol,
-                "creado_en": momento,
-            }
-        )
-    except DuplicateKeyError:
-        raise HTTPException(409, "Ya existe una cuenta con ese correo")
-
-    if body.rol == "poblador":
-        db.pobladores.insert_one(
-            {
-                "usuario_id": res.inserted_id,
-                "nombre": nombre,
-                "localidad": body.localidad.strip(),
-                "reservas_recibidas": 0,
-                "ingresos": 0.0,
-                "creado_en": momento,
-            }
-        )
-
-    return TokenOut(
-        access_token=crear_token(str(res.inserted_id), body.rol),
-        id=str(res.inserted_id),
-        nombre=nombre,
-        rol=body.rol,
-    )
+        u = p.registrar(datos.model_dump(), hash_clave(datos.clave))
+    except DatosIncompletos as exc:
+        raise _error(exc)
+    return {"token": crear_token(u), "usuario": u}
 
 
-@router.post("/login", response_model=TokenOut)
-def login(body: LoginIn):
-    doc = get_db().usuarios.find_one({"email": body.email.lower()})
-    # Mismo mensaje si el correo no existe o la contraseña es incorrecta.
-    if doc is None or not verificar_password(body.password, doc["password_hash"]):
-        raise HTTPException(401, "Correo o contraseña incorrectos")
-
-    return TokenOut(
-        access_token=crear_token(str(doc["_id"]), doc["rol"]),
-        id=str(doc["_id"]),
-        nombre=doc["nombre"],
-        rol=doc["rol"],
-    )
+@router.post("/login", summary="Iniciar sesión y recibir un token JWT")
+def login(datos: LoginIn, p: Plataforma = Depends(get_plataforma)):
+    u = p.usuario_por_email(normalizar_email(datos.email))
+    if not u or not verificar_clave(datos.clave, u["clave_hash"]):
+        raise HTTPException(status_code=401, detail="Correo o contraseña incorrectos.")
+    limpio = {k: v for k, v in u.items() if k != "clave_hash"}
+    return {"token": crear_token(limpio), "usuario": limpio}
 
 
-@router.get("/me")
+@router.get("/me", summary="Usuario de la sesión actual")
 def me(usuario: dict = Depends(usuario_actual)):
     return usuario
+
+
+@router.put("/perfil", summary="Actualizar datos del perfil")
+def perfil(datos: PerfilIn, usuario: dict = Depends(usuario_actual),
+           p: Plataforma = Depends(get_plataforma)):
+    return p.perfil(usuario["id"], datos.model_dump())

@@ -1,51 +1,42 @@
-import { createContext, useContext, useState } from 'react';
-import { SESSION_KEY } from '../services/api';
+// Estado de sesión compartido: usuario actual, ingreso, registro y salida.
+import { createContext, useContext, useEffect, useState } from 'react';
+import { api, token } from '../services/api.js';
 
 const AuthContext = createContext(null);
 
-function leerSesion() {
-  try {
-    return JSON.parse(localStorage.getItem(SESSION_KEY)) || null;
-  } catch {
-    return null;
-  }
-}
-
-function guardarSesion(sesion) {
-  try {
-    if (sesion) localStorage.setItem(SESSION_KEY, JSON.stringify(sesion));
-    else localStorage.removeItem(SESSION_KEY);
-  } catch {
-    // Sin localStorage la sesión dura solo mientras la pestaña esté abierta.
-  }
-}
-
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(leerSesion);
+  const [usuario, setUsuario] = useState(null);
+  const [cargando, setCargando] = useState(true);
 
-  // datos: respuesta de /auth/login o /auth/registro (access_token, id, nombre, rol)
-  const login = (datos, email) => {
-    const sesion = {
-      id: datos.id,
-      nombre: datos.nombre,
-      rol: datos.rol,
-      email,
-      token: datos.access_token,
-    };
-    guardarSesion(sesion);
-    setUser(sesion);
+  useEffect(() => {
+    if (!token.get()) {
+      setCargando(false);
+      return;
+    }
+    api.me()
+      .then(setUsuario)
+      .catch(() => token.clear())
+      .finally(() => setCargando(false));
+  }, []);
+
+  const guardarSesion = (respuesta) => {
+    token.set(respuesta.token);
+    setUsuario(respuesta.usuario);
+    return respuesta.usuario;
   };
 
-  const logout = () => {
-    guardarSesion(null);
-    setUser(null);
+  const value = {
+    usuario,
+    cargando,
+    ingresar: async (email, clave) => guardarSesion(await api.login(email, clave)),
+    registrar: async (datos) => guardarSesion(await api.registro(datos)),
+    salir: () => {
+      token.clear();
+      setUsuario(null);
+    },
+    actualizarUsuario: setUsuario,
   };
-
-  return (
-    <AuthContext.Provider value={{ user, login, logout }}>
-      {children}
-    </AuthContext.Provider>
-  );
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {

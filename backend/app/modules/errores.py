@@ -1,27 +1,25 @@
-"""Excepciones de dominio. La capa HTTP las traduce a códigos de respuesta."""
+"""Errores de negocio. Cada uno corresponde a un caso límite de la rúbrica."""
 
 
-class ErrorDominio(Exception):
-    """Base para reglas de negocio incumplidas."""
+class ErrorNegocio(Exception):
+    """Base de los errores que se muestran al usuario."""
 
 
-class ReservaInvalida(ErrorDominio):
-    """Datos de reserva que no cumplen las reglas (fechas, personas, etc.)."""
+class PresupuestoInsuficiente(ErrorNegocio):
+    pass
 
 
-class ConflictoReserva(ErrorDominio):
-    """La reserva choca con la capacidad del servicio o con otra del turista."""
+class SinCapacidad(ErrorNegocio):
+    pass
 
 
-class SinOferta(ErrorDominio):
-    """No hay servicios disponibles para cubrir alguna parte del plan."""
+class FechasCruzadas(ErrorNegocio):
+    pass
 
 
-class PresupuestoInsuficiente(ErrorDominio):
-    """El presupuesto no alcanza para cubrir el plan mínimo."""
+class DatosIncompletos(ErrorNegocio):
+    pass
 
-    def __init__(self, minimo: float):
-        self.minimo = round(minimo, 2)
-        super().__init__(
-            f"El presupuesto no alcanza. Mínimo estimado: S/ {self.minimo:.2f}"
-        )
+
+class NoPermitido(ErrorNegocio):
+    pass

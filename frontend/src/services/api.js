@@ -1,29 +1,68 @@
+// Cliente HTTP (Axios) hacia la API de FastAPI. Todas las llamadas pasan por aquí.
 import axios from 'axios';
 
-export const SESSION_KEY = 'turisconecta_sesion';
-export const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+const http = axios.create({ baseURL: '/api' });
 
-export const api = axios.create({ baseURL: API_URL });
+const TOKEN_KEY = 'turisconecta_token';
 
-// Adjunta el token JWT guardado en la sesión a cada petición.
-api.interceptors.request.use((config) => {
-  try {
-    const sesion = JSON.parse(localStorage.getItem(SESSION_KEY));
-    if (sesion?.token) config.headers.Authorization = `Bearer ${sesion.token}`;
-  } catch {
-    // Sin localStorage (modo privado, por ejemplo): la petición sale sin token.
-  }
+export const token = {
+  get: () => localStorage.getItem(TOKEN_KEY),
+  set: (t) => localStorage.setItem(TOKEN_KEY, t),
+  clear: () => localStorage.removeItem(TOKEN_KEY),
+};
+
+http.interceptors.request.use((config) => {
+  const t = token.get();
+  if (t) config.headers.Authorization = `Bearer ${t}`;
   return config;
 });
 
-// Convierte los distintos formatos de error de FastAPI en un mensaje legible.
-export function mensajeError(error) {
-  if (!error?.response) {
-    return 'No se pudo conectar con el servidor. Revisa que el backend esté encendido.';
-  }
-  const detail = error.response.data?.detail;
-  if (typeof detail === 'string') return detail;
-  if (detail?.mensaje) return detail.mensaje;
-  if (Array.isArray(detail)) return detail.map((d) => d.msg).join('. ');
-  return 'Ocurrió un error. Inténtalo de nuevo.';
+// Mensaje legible a partir de un error de FastAPI (detail puede ser texto o lista).
+export function mensajeError(err, porDefecto = 'Algo salió mal. Intenta de nuevo.') {
+  const d = err?.response?.data?.detail;
+  if (typeof d === 'string') return d;
+  if (Array.isArray(d) && d.length) return d.map((e) => e.msg.replace(/^Value error, /, '')).join(' ');
+  return porDefecto;
 }
+
+const get = (url, params) => http.get(url, { params }).then((r) => r.data);
+const post = (url, data) => http.post(url, data).then((r) => r.data);
+const patch = (url, data) => http.patch(url, data).then((r) => r.data);
+const put = (url, data) => http.put(url, data).then((r) => r.data);
+
+export const api = {
+  // Cuentas
+  registro: (datos) => post('/auth/registro', datos),
+  login: (email, clave) => post('/auth/login', { email, clave }),
+  me: () => get('/auth/me'),
+  perfil: (datos) => put('/auth/perfil', datos),
+  // Público
+  localidades: () => get('/localidades'),
+  servicios: (params) => get('/servicios', params),
+  servicio: (id) => get(`/servicios/${id}`),
+  blog: () => get('/blog'),
+  blogEntrada: (slug) => get(`/blog/${slug}`),
+  contacto: (datos) => post('/contacto', datos),
+  impacto: () => get('/impacto'),
+  ranking: () => get('/ranking'),
+  pobladores: () => get('/pobladores'),
+  // Turista
+  planificar: (datos) => post('/itinerarios', datos),
+  itinerarios: () => get('/itinerarios'),
+  itinerario: (id) => get(`/itinerarios/${id}`),
+  cotizar: (datos) => post('/reservas/cotizar', datos),
+  reservar: (datos) => post('/reservas', datos),
+  misReservas: () => get('/reservas/mias'),
+  cancelar: (id) => post(`/reservas/${id}/cancelar`),
+  valorar: (id, datos) => post(`/reservas/${id}/valoracion`, datos),
+  // Poblador
+  misServicios: () => get('/poblador/servicios'),
+  publicar: (datos) => post('/poblador/servicios', datos),
+  editarServicio: (id, datos) => put(`/poblador/servicios/${id}`, datos),
+  pausarServicio: (id, activo) => patch(`/poblador/servicios/${id}`, { activo }),
+  reservasRecibidas: () => get('/poblador/reservas'),
+  cambiarEstado: (id, estado) => patch(`/poblador/reservas/${id}`, { estado }),
+  ingresos: () => get('/poblador/ingresos'),
+  demanda: () => get('/poblador/demanda'),
+  descargar: (ruta) => http.get(`/poblador/${ruta}`, { responseType: 'blob' }).then((r) => r.data),
+};

@@ -1,30 +1,55 @@
-"""Asignador equitativo: reparte las reservas entre pobladores.
+"""Asignador equitativo: reparte reservas entre pobladores con menos carga.
 
-Prioriza a quien tiene menos reservas (balance de carga). Entre empatados
-rota: recibe primero quien hace más tiempo no recibe asignaciones.
+Orden de prioridad: menor carga activa, luego quien lleva más tiempo sin
+recibir reservas (rotación) y, por último, el id para que sea determinista.
 """
 
 from collections.abc import Iterable
 
 
-def clave_equidad(
-    poblador_id: str, carga: dict[str, int], ultima: dict[str, int]
-) -> tuple:
-    """Clave de orden: menor carga primero, luego rotación y, por último, el id
-    (para que el resultado sea determinista)."""
-    return (carga.get(poblador_id, 0), ultima.get(poblador_id, -1), poblador_id)
-
-
-def registrar_asignacion(
-    poblador_id: str, carga: dict[str, int], ultima: dict[str, int], secuencia: int
-) -> None:
-    """Anota una asignación: sube su carga y marca el turno en que recibió."""
-    carga[poblador_id] = carga.get(poblador_id, 0) + 1
-    ultima[poblador_id] = secuencia
-
-
 def ordenar_pobladores(
-    ids: Iterable[str], carga: dict[str, int], ultima: dict[str, int]
-) -> list[str]:
-    """Devuelve los pobladores desde el que debe recibir primero."""
-    return sorted(set(ids), key=lambda p: clave_equidad(p, carga, ultima))
+    candidatos: Iterable[dict], cargas: dict[int, int], ultima_asignacion: dict[int, int]
+) -> list[dict]:
+    return sorted(
+        candidatos,
+        key=lambda p: (
+            cargas.get(p["id"], 0),
+            ultima_asignacion.get(p["id"], -1),
+            p["id"],
+        ),
+    )
+
+
+def elegir_poblador(
+    servicios: list[dict], cargas: dict[int, int], ultima_asignacion: dict[int, int]
+) -> dict | None:
+    """Elige el servicio cuyo poblador tiene menor carga.
+
+    `servicios` trae `poblador_id` y `precio`; el empate se resuelve por
+    rotación y luego por precio ascendente.
+    """
+    if not servicios:
+        return None
+    return min(
+        servicios,
+        key=lambda s: (
+            cargas.get(s["poblador_id"], 0),
+            ultima_asignacion.get(s["poblador_id"], -1),
+            s["precio"],
+            s["id"],
+        ),
+    )
+
+
+def indice_equidad(cargas: dict[int, int]) -> float:
+    """1.0 = reparto perfecto; baja cuando pocos concentran las reservas.
+
+    Se calcula como 1 / (1 + coeficiente de variación).
+    """
+    valores = list(cargas.values())
+    if not valores or sum(valores) == 0:
+        return 1.0
+    media = sum(valores) / len(valores)
+    varianza = sum((v - media) ** 2 for v in valores) / len(valores)
+    cv = (varianza ** 0.5) / media
+    return round(1 / (1 + cv), 3)
